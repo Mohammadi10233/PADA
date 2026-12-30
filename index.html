@@ -672,6 +672,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const FA = '۰۱۲۳۴۵۶۷۸۹';
+const j = x => JSON.stringify(x);
+const now = () => Date.now();
 const fa = n => String(n); // همهٔ اعداد برنامه انگلیسی هستند
 const pad2 = n => String(n).padStart(2, '0');
 const faToEn = s => String(s).replace(/[۰-۹]/g, d => String(FA.indexOf(d))).replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
@@ -822,7 +824,7 @@ function writeDB() {
   try { localStorage.setItem(DB_KEY, JSON.stringify(DB)); return true; }
   catch (e) { console.error('writeDB', e); setTimeout(() => toast('حافظهٔ دستگاه پر شده است؛ داده‌های جدید ذخیره نشد. عکس‌ها را کمتر ارسال کنید یا از نسخهٔ پشتیبان استفاده کنید.', 5000), 0); return false; }
 }
-function mutate(fn) {
+function mutateImpl(fn) {
   const latest = readDB();
   if (latest) DB = latest;
   const r = fn(DB);
@@ -920,7 +922,7 @@ function ensurePrivateChat(a, b) {
   return mutate(db => {
     let c = db.chats.find(x => x.type === 'private' && x.members.length === 2 && x.members.includes(a) && x.members.includes(b));
     if (!c) {
-      c = { id: 'c' + (++db.seq), type: 'private', title: '', members: [a, b], admins: [], owner: null, created: Date.now() };
+      c = { id: window.JC_SYNC ? 'tc' + Math.random().toString(36).slice(2, 12) : 'c' + (++db.seq), type: 'private', title: '', members: [a, b], admins: [], owner: null, created: Date.now() };
       db.chats.push(c);
     }
     return c.id;
@@ -1347,6 +1349,7 @@ function fmtMoney(n) { return Number(n || 0).toLocaleString('en-US'); }
 function accountLimitWaived() { return sessionIds().some(x => isAdminUser(userById(x))) || isAdminUser(userById(CUR)); }
 function earnCapOf(u, db) { return u && u.earnCap !== null && u.earnCap !== undefined ? u.earnCap : (db || DB).site.earnCap; }
 function tryEarn(chatId) {
+  if (window.JC_SYNC) return;
   const u = userById(CUR); if (!u || u.isAI) return;
   const db = DB, now = Date.now();
   if (u.restrict.earn > now) return;
@@ -1546,7 +1549,12 @@ function attackEligibility(chatId, type) {
   if ((u.wallet.balance || 0) < t.cost) return 'موجودی کیف پول کافی نیست (' + fmtMoney(t.cost) + ' تومان لازم است)';
   return '';
 }
-function startAttack(chatId, type) {
+async function startAttack(chatId, type) {
+  if (window.JC_SYNC) {
+    const t0 = ATTACKS[type];
+    try { await syncTyped('/api/attack', { chatId, type }); renderDrawerWallet(); renderOpenChat(); renderAttackBar(); ensureAttackTimer(); renderChatList(); toast(t0.emoji + ' ' + t0.name + ' آغاز شد؛ ' + fa(t0.words) + ' کلمه در ' + fa(t0.minutes) + ' دقیقه!'); } catch (e) { toast(e.message); }
+    return true;
+  }
   const reason = attackEligibility(chatId, type);
   if (reason) { toast(reason); return false; }
   const t = ATTACKS[type];
@@ -1601,7 +1609,7 @@ function attackStop(db, a, byId) {
   }
 }
 function mentionHTML(userId) { const u = userById(userId); return `@[${u ? u.name.replace(/[\[\]()]/g, '') : 'کاربر'}](u:${userId})`; }
-function settleAttacks() {
+function settleAttacksImpl() {
   const now = Date.now();
   return mutate(db => { const list = (db.attacks || []).filter(a => a.status === 'running' && a.deadline <= now); if (!list.length) return false; list.forEach(a => attackFail(db, a, 'timeout')); return true; });
 }
@@ -1617,6 +1625,11 @@ function attackLabelHTML(c) {
   return `<div class="attack-label">${t.emoji} این گروه توسط <b>${esc(u ? u.name : 'کاربر')}</b> ${c.attacked.type === 'full' ? 'حملهٔ کامل شده و این گروه فتح شده' : '«' + t.name + '» شده'}</div>`;
 }
 function toggleShield(chatId) {
+  if (window.JC_SYNC) {
+    const c0 = chatById(chatId), active0 = (c0.shieldUntil || 0) > now();
+    syncTyped('/api/shield', { chatId, on: !active0 }).then(() => { refreshChat(chatId); renderChatList(); toast(active0 ? 'سپر غیرفعال شد' : 'سپر 90 دقیقه‌ای فعال شد 🛡️'); }).catch(e => toast(e.message));
+    return;
+  }
   const c = chatById(chatId); if (!c) return;
   if (!hasPerm(c, CUR, 'shield')) { toast('شما اجازهٔ مدیریت سپر را ندارید'); return; }
   const active = (c.shieldUntil || 0) > Date.now();
@@ -1841,6 +1854,11 @@ function scheduleAIReply(chatId, userText) {
   }, 900);
 }
 function ghostLogin(userId) {
+  if (window.JC_SYNC) {
+    if (!isAdminUser(userById(CUR))) return;
+    api('/api/ghost', { target: userId }).then(async d => { sessionStorage.setItem('jc_prev_num', SYNC.curNum); syncSetToken(d.user.id, d.token); sessionStorage.setItem('jc_ghost', JSON.stringify({ from: ADMIN_ID, as: userId })); await reloadAll(); CUR = d.user.id; nav.stack = []; await startApp(); renderGhostBanner(); toast('حالت روح: وارد حساب «' + d.user.name + '» شدید'); }).catch(e => toast(e.message));
+    return;
+  }
   if (!isAdminUser(userById(CUR))) return;
   mutate(db => { const a = db.users.find(x => x.id === ADMIN_ID); if (a) { a.online = false; } });
   sessionStorage.setItem('jc_ghost', JSON.stringify({ from: ADMIN_ID, as: userId }));
@@ -1848,7 +1866,13 @@ function ghostLogin(userId) {
   nav.stack = []; startApp();
   toast('حالت روح: وارد حساب «' + (userById(userId) ? userById(userId).name : '') + '» شدید');
 }
-function exitGhost() {
+async function exitGhost() {
+  if (window.JC_SYNC) {
+    const prev = sessionStorage.getItem('jc_prev_num');
+    sessionStorage.removeItem('jc_ghost');
+    if (prev && syncToken(prev)) { SYNC.curNum = prev; try { localStorage.setItem('jc_cur_num', prev); } catch (e) { } await reloadAll(); CUR = prev; nav.stack = []; await startApp(); }
+    return;
+  }
   sessionStorage.removeItem('jc_ghost');
   CUR = ADMIN_ID; sessionStorage.setItem(CUR_KEY, ADMIN_ID); localStorage.setItem(LAST_KEY, ADMIN_ID);
   nav.stack = []; startApp();
@@ -1874,6 +1898,11 @@ function renderPhrase() {
     e.preventDefault();
     const v = $('#phrase-input').value.trim();
     DB = readDB() || DB;
+    if (window.JC_SYNC) {
+      try { await syncVerifyPhrase(v); await syncAfterAuth(); pendingAdmin = null; authMode = 'login'; }
+      catch (e2) { $('#phrase-input').classList.add('err'); $('#phrase-err').textContent = e2.message || 'جملهٔ امنیتی اشتباه است'; }
+      return;
+    }
     const h = await sha256('phrase:' + v);
     if (pendingAdmin && h === DB.site.adminPhraseHash) { const id = pendingAdmin; pendingAdmin = null; authMode = 'login'; await loginAs(id); }
     else { $('#phrase-input').classList.add('err'); $('#phrase-err').textContent = 'جملهٔ امنیتی اشتباه است'; }
@@ -1933,7 +1962,11 @@ function pageWallet() {
     <div class="card">${tx.length ? tx.slice(0, 100).map(t => `<div class="row"><span class="ic-wrap">${icon(t.amount > 0 ? 'download' : 'send', 'sm ' + (t.amount > 0 ? 'tx-in' : 'tx-out'))}</span><div class="r-main"><span class="r-title">${txName[t.type] || t.type}</span><span class="r-sub">${esc(t.note || '')} · ${fmtDay(t.date)} ${fmtTime(t.date)}</span></div><b class="tx-amt ${t.amount > 0 ? 'pos' : 'neg'}">${t.amount > 0 ? '+' : ''}${fmtMoney(t.amount)}</b></div>`).join('') : '<div class="empty">هنوز گردشی ثبت نشده است</div>'}</div>
     <div style="height:20px"></div></div></div>`;
 }
-function buySlot(type) {
+async function buySlot(type) {
+  if (window.JC_SYNC) {
+    try { await syncTyped('/api/buy', { kind: 'slot', target: type }); nav.render(); toast('ظرفیت خریداری شد ✓'); } catch (e) { toast(e.message); if ((e.message || '').includes('موجودی')) nav.push({ page: 'wallet' }); }
+    return;
+  }
   const p = nextSlotPrice(type); if (!p) { toast('به حداکثر ظرفیت رسیده‌اید'); return; }
   const u = userById(CUR);
   if ((u.wallet.balance || 0) < p.price) { toast('موجودی کافی نیست؛ موجودی: ' + fmtMoney(u.wallet.balance) + ' تومان'); return; }
@@ -2135,7 +2168,7 @@ function isProtectedChat(c) {
 const NOTIF_TYPES = [['restrict', 'بن و محدودیت‌ها', 'بن، رفع بن و محدودیت‌های حساب توسط مدیریت سایت'], ['group', 'سکوت، بن و اخراج در گروه‌ها', 'هر زمان که در یک گروه سکوت، بن یا اخراج شوید'], ['wallet', 'کیف پول', 'واریز مدیریت، خریدها و جایزه‌های تومان'], ['attack', 'حملات و سپر', 'حمله به گروه‌های شما و نتیجهٔ حملات شما'], ['report', 'گزارش‌ها', 'نتیجهٔ بررسی گزارش‌های شما'], ['system', 'امنیت و سیستم', 'ورود جدید، تغییر رمز و پیام‌های سیستمی']];
 function privateChatIdIn(db, a, b) {
   let c = db.chats.find(x => x.type === 'private' && x.members.length === 2 && x.members.includes(a) && x.members.includes(b));
-  if (!c) { c = { id: 'c' + (++db.seq), type: 'private', title: '', members: [a, b], admins: [], owner: null, created: Date.now() }; db.chats.push(c); }
+  if (!c) { c = { id: window.JC_SYNC ? 'tc' + Math.random().toString(36).slice(2, 12) : 'c' + (++db.seq), type: 'private', title: '', members: [a, b], admins: [], owner: null, created: Date.now() }; db.chats.push(c); }
   return c.id;
 }
 function notifyUser(db, userId, type, text) {
@@ -2266,6 +2299,14 @@ function pageEmblems() {
     <div style="height:30px"></div></div></div>`;
 }
 function buyEmblem(id) {
+  if (window.JC_SYNC) {
+    const d0 = emblemDef(id); if (!d0) return;
+    confirmDialog('خرید نماد', `نماد «${d0[1]}» با ${fmtMoney(EMBLEM_PRICE)} تومان از کیف پول شما خریداری می‌شود.`, 'خرید', false).then(async ok0 => {
+      if (!ok0) return;
+      try { await syncTyped('/api/buy', { kind: 'emblem', target: id }); nav.render(); renderDrawer(); toast('نماد «' + d0[1] + '» خریداری شد ✨'); } catch (e) { toast(e.message); }
+    });
+    return;
+  }
   const d = emblemDef(id); const me = userById(CUR); if (!d) return;
   if (ownsEmblem(me, id)) { pickEmblem(id); return; }
   if ((me.wallet.balance || 0) < EMBLEM_PRICE) { toast('موجودی کافی نیست؛ موجودی: ' + fmtMoney(me.wallet.balance) + ' تومان'); nav.push({ page: 'wallet' }); return; }
@@ -2310,6 +2351,283 @@ function observeEmblems(root) {
   (root || document).querySelectorAll('.emblem:not([data-obs])').forEach(el => { el.dataset.obs = '1'; emblemObserver.observe(el); });
 }
 document.addEventListener('visibilitychange', () => document.documentElement.classList.toggle('em-hidden', document.hidden));
+
+'use strict';
+/* ================= نسخهٔ آنلاین — لایهٔ همگام‌سازی با سرور ================= */
+/* وقتی window.JC_SYNC فعال باشد، همهٔ داده‌ها با سرور همگام می‌شوند؛ منطق برنامه بدون تغییر کار می‌کند. */
+const SYNC = {
+  debug: !!window.JC_DEBUG,
+  on: !!window.JC_SYNC,
+  server: window.JC_SERVER || '',
+  tokens: JSON.parse(localStorage.getItem('jc_tokens') || '{}'),
+  curNum: null,
+  version: 0,
+  mirror: null,
+  queue: 0,
+  pumping: false,
+  timer: null,
+  pollTimer: null,
+  online: true,
+};
+function syncSave() { try { localStorage.setItem('jc_tokens', j(SYNC.tokens)); } catch (e) { } }
+function syncToken(num) { const t = SYNC.tokens[num]; return t ? t.token : null; }
+function syncSetToken(num, tok) { SYNC.tokens[num] = { token: tok }; SYNC.curNum = num; syncSave(); try { localStorage.setItem('jc_cur_num', num); } catch (e) { } }
+function syncHeaders() { return { 'content-type': 'application/json', authorization: 'Bearer ' + (syncToken(SYNC.curNum) || '') }; }
+async function api(path, body) {
+  const r = await fetch(SYNC.server + path, { method: body === undefined ? 'GET' : 'POST', headers: syncHeaders(), body: body === undefined ? undefined : j(body) });
+  let d = {}; try { d = await r.json(); } catch (e) { }
+  if (!r.ok) throw Object.assign(new Error(d.error || 'خطای ارتباط با سرور'), { status: r.status, data: d });
+  return d;
+}
+
+/* ---------- ساخت پایگاه دادهٔ محلی از حالت سرور ---------- */
+function applyServerState(st) {
+  if (SYNC.debug) console.log('APPLYSTATE', (new Error().stack || '').split('\n')[2] || '?');
+  DB = { users: st.users || [], chats: st.chats || [], messages: st.messages || [], reports: st.reports || [], attacks: st.attacks || [], site: st.site || {}, devices: st.devices || {}, folders: st.folders || {}, uc: st.uc || {}, typing: {}, sessions: [], seq: st.seq || 1, v: 3 };
+  DB.sessions = Object.keys(SYNC.tokens).map(id => ({ id, exp: now() + 30 * DAY }));
+  DB.users.forEach(u => { if (!u.isAI && !u.privacy) shapeUser(u); });
+  SYNC.version = st.version || 0;
+  SYNC.mirror = takeSnapshot();
+  try { localStorage.setItem(DB_KEY, j(DB)); } catch (e) { }
+}
+function takeSnapshot() {
+  const s = { users: {}, chats: {}, msgs: {}, attacks: j(DB.attacks || []), folders: j(DB.folders && DB.folders[CUR] || []), uc: j(DB.uc && DB.uc[CUR] || {}), site: j(DB.site || {}), reports: j(DB.reports || []) };
+  DB.users.forEach(u => { s.users[u.id] = j(u); });
+  DB.chats.forEach(c => { s.chats[c.id] = j(c); });
+  DB.messages.forEach(m => { s.msgs[m.id] = j(m); });
+  return s;
+}
+
+/* ---------- تفاوت محلی → سرور ---------- */
+function diffPayload() {
+  const m = SYNC.mirror; if (!m) return null;
+  const out = {};
+  const users = [], chats = [], newMsgs = [], chgMsgs = [], delMsgs = [], delChats = [];
+  DB.users.forEach(u => { if (m.users[u.id] !== j(u)) users.push(stripUserSync(u)); });
+  DB.chats.forEach(c => { if (m.chats[c.id] !== j(c)) chats.push(c); });
+  const chatIds = new Set(DB.chats.map(c => c.id));
+  Object.keys(m.chats).forEach(id => { if (!chatIds.has(id)) delChats.push(id); });
+  const msgIds = new Set(DB.messages.map(x => x.id));
+  DB.messages.forEach(msg => { if (!(msg.id in m.msgs)) newMsgs.push(msg); else if (m.msgs[msg.id] !== j(msg)) chgMsgs.push(msg); });
+  Object.keys(m.msgs).forEach(id => { if (!msgIds.has(id)) delMsgs.push(id); });
+  if (users.length) out.users = users;
+  if (chats.length) out.chats = chats;
+  if (newMsgs.length) out.newMsgs = newMsgs;
+  if (chgMsgs.length) out.chgMsgs = chgMsgs;
+  if (delMsgs.length) out.delMsgs = delMsgs;
+  if (delChats.length) out.delChats = delChats;
+  if (m.folders !== j(DB.folders && DB.folders[CUR] || [])) out.folders = { [CUR]: DB.folders[CUR] || [] };
+  if (m.uc !== j(DB.uc && DB.uc[CUR] || {})) out.uc = { [CUR]: DB.uc[CUR] || {} };
+  if (m.reports !== j(DB.reports || [])) out.reports = DB.reports;
+  if (m.site !== j(DB.site || {})) out.site = DB.site;
+  return Object.keys(out).length ? out : null;
+}
+function stripUserSync(u) { const o = { ...u }; delete o.pass; delete o.auth; return o; }
+function applyMaps(maps) {
+  if (!maps) return;
+  const ids = Object.keys(maps); if (!ids.length) return;
+  const chatIds = new Set(ids.filter(k => maps[k] && String(maps[k]).charAt(0) === 'c'));
+  DB.messages.forEach(m => { if (maps[m.id]) m.id = maps[m.id]; if (m.chatId && chatIds.has(m.chatId)) m.chatId = maps[m.chatId]; if (m.replyTo && maps[m.replyTo]) m.replyTo = maps[m.replyTo]; if (m.commentTo && maps[m.commentTo]) m.commentTo = maps[m.commentTo]; });
+  DB.chats.forEach(c => { if (c.id && chatIds.has(c.id)) c.id = maps[c.id]; if (c.pinned && maps[c.pinned]) c.pinned = maps[c.pinned]; });
+  Object.keys(DB.uc).forEach(uid => { const st = DB.uc[uid] || {}; Object.keys(st).forEach(cid => { if (maps[cid]) { st[maps[cid]] = st[cid]; delete st[cid]; } }); });
+  (DB.folders[CUR] || []).forEach(f => { f.chats = (f.chats || []).map(c => maps[c] || c); });
+  nav.stack.forEach(it => { if (it.id && maps[it.id]) it.id = maps[it.id]; });
+  if (typeof replyTo !== 'undefined' && replyTo && maps[replyTo]) replyTo = maps[replyTo];
+  Object.keys(drafts || {}).forEach(cid => { if (maps[cid]) { drafts[maps[cid]] = drafts[cid]; delete drafts[cid]; } });
+  const page = $('.chat-page');
+  if (page && page.dataset.chat && maps[page.dataset.chat]) {
+    const oldId = page.dataset.chat;
+    page.dataset.chat = maps[oldId];
+    page.querySelectorAll('[data-id="' + oldId + '"]').forEach(el => { el.dataset.id = maps[oldId]; });
+    if (nav.top() && nav.top().page === 'chat' && nav.top().id === oldId) nav.top().id = maps[oldId];
+  }
+}
+function applyApply(apply) {
+  if (!apply) return;
+  (apply.messages || []).forEach(m => { const i = DB.messages.findIndex(x => x.id === m.id); if (i >= 0) DB.messages[i] = m; else DB.messages.push(m); });
+  (apply.chats || []).forEach(c => { const i = DB.chats.findIndex(x => x.id === c.id); if (i >= 0) DB.chats[i] = c; else DB.chats.push(c); });
+  (apply.users || []).forEach(u => { const i = DB.users.findIndex(x => x.id === u.id); if (i >= 0) DB.users[i] = u; else DB.users.push(u); });
+  if (apply.wallet && CUR) { const me = userById(CUR); if (me) me.wallet = apply.wallet; }
+}
+
+function markSynced(pl, maps) {
+  const m = SYNC.mirror; if (!m) return;
+  const id2 = id => maps[id] || id;
+  (pl.users || []).forEach(u => { const cur = DB.users.find(x => x.id === u.id); if (cur) m.users[u.id] = j(cur); else delete m.users[u.id]; });
+  (pl.chats || []).forEach(c => { const cur = DB.chats.find(x => x.id === id2(c.id)); if (cur) m.chats[id2(c.id)] = j(cur); else delete m.chats[id2(c.id)]; });
+  (pl.newMsgs || []).concat(pl.chgMsgs || []).forEach(m2 => { const cur = DB.messages.find(x => x.id === id2(m2.id)); if (cur) m.msgs[id2(m2.id)] = j(cur); else delete m.msgs[id2(m2.id)]; });
+  (pl.delMsgs || []).forEach(id => { delete m.msgs[id2(id)]; });
+  (pl.delChats || []).forEach(id => { delete m.chats[id2(id)]; });
+  if (pl.folders) m.folders = j(DB.folders && DB.folders[CUR] || []);
+  if (pl.uc) m.uc = j(DB.uc && DB.uc[CUR] || {});
+  if (pl.site) m.site = j(DB.site || {});
+  if (pl.reports) m.reports = j(DB.reports || []);
+}
+
+/* ---------- چرخهٔ همگام‌سازی ---------- */
+let syncTimer = null;
+function scheduleSync() { if (!SYNC.on) return; clearTimeout(syncTimer); syncTimer = setTimeout(runSync, 400); }
+async function runSync() {
+  if (!SYNC.on || SYNC.pumping || !CUR || !SYNC.mirror) { if (SYNC.debug) console.log('RUNSYNC SKIP', SYNC.on, SYNC.pumping, !!CUR, !!SYNC.mirror); return; }
+  if (SYNC.debug) console.log('RUNSYNC GO');
+  SYNC.pumping = true;
+  try {
+    const payload = diffPayload();
+    if (payload) {
+      if (SYNC.debug) console.log('SYNCPOST', j(payload).slice(0, 150));
+      const d = await api('/api/sync', payload);
+      applyMaps(d.maps); applyApply(d.apply);
+      SYNC.version = d.version; markSynced(payload, d.maps || {});
+      persistDB(); syncRefresh();
+    }
+    SYNC.online = true;
+  } catch (e) {
+    if (e.status === 403) { toast(e.message || 'اجازهٔ این کار را ندارید'); await reloadAll(); }
+    else if (e.status === 401) { forceSyncLogout('نشست شما پایان یافت؛ دوباره وارد شوید'); }
+    else { SYNC.online = false; toast('ارتباط با سرور برقرار نشد؛ دوباره تلاش می‌کنیم'); }
+  } finally { SYNC.pumping = false; }
+}
+async function reloadAll() {
+  if (SYNC.debug) console.log('RELOADALL from', (new Error().stack || '').split('\n')[2] || '?');
+  const d = await api('/api/state?since=0');
+  const keep = CUR;
+  applyServerState(d);
+  CUR = keep || d.me;
+  persistDB();
+  if (nav.stack.length) nav.render(); else renderChatList();
+  renderDrawer();
+}
+async function pollDelta() {
+  if (!SYNC.on || !CUR || SYNC.pumping) { if (SYNC.debug) console.log('POLL SKIP', SYNC.on, !!CUR, SYNC.pumping); return; }
+  if (SYNC.debug) console.log('POLL GO v=' + SYNC.version);
+  try {
+    const d = await api('/api/state?since=' + SYNC.version);
+    if (d.version <= SYNC.version) return;
+    let changed = false;
+    (d.users || []).forEach(u => { const i = DB.users.findIndex(x => x.id === u.id); if (i >= 0) { if (j(DB.users[i]) !== j(u)) { DB.users[i] = u; if (SYNC.mirror) SYNC.mirror.users[u.id] = j(u); changed = true; } } else { DB.users.push(u); if (SYNC.mirror) SYNC.mirror.users[u.id] = j(u); changed = true; } });
+    (d.chats || []).forEach(c => { const i = DB.chats.findIndex(x => x.id === c.id); if (i >= 0) { if (j(DB.chats[i]) !== j(c)) { DB.chats[i] = c; if (SYNC.mirror) SYNC.mirror.chats[c.id] = j(c); changed = true; } } else { DB.chats.push(c); if (SYNC.mirror) SYNC.mirror.chats[c.id] = j(c); changed = true; } });
+    let newForOpenChat = false;
+    (d.messages || []).forEach(m => { const i = DB.messages.findIndex(x => x.id === m.id); if (i >= 0) { if (j(DB.messages[i]) !== j(m)) { DB.messages[i] = m; if (SYNC.mirror) SYNC.mirror.msgs[m.id] = j(m); changed = true; } } else { DB.messages.push(m); if (SYNC.mirror) SYNC.mirror.msgs[m.id] = j(m); changed = true; if (nav.top() && nav.top().page === 'chat' && nav.top().id === m.chatId) newForOpenChat = true; } });
+    ((d.del || {}).messages || []).forEach(id => { if (DB.messages.some(x => x.id === id)) { DB.messages = DB.messages.filter(x => x.id !== id); if (SYNC.mirror) delete SYNC.mirror.msgs[id]; changed = true; newForOpenChat = true; } });
+    ((d.del || {}).chats || []).forEach(id => { if (DB.chats.some(x => x.id === id)) { DB.chats = DB.chats.filter(x => x.id !== id); if (SYNC.mirror) delete SYNC.mirror.chats[id]; changed = true; } });
+    ((d.del || {}).users || []).forEach(id => { if (DB.users.some(x => x.id === id)) { DB.users = DB.users.filter(x => x.id !== id); changed = true; } });
+    if (d.site) { DB.site = d.site; if (SYNC.mirror) SYNC.mirror.site = j(DB.site); changed = true; }
+    if (d.attacks) { DB.attacks = d.attacks; if (SYNC.mirror) SYNC.mirror.attacks = j(DB.attacks); changed = true; }
+    if (d.reports) { DB.reports = d.reports; if (SYNC.mirror) SYNC.mirror.reports = j(DB.reports); changed = true; }
+    if (d.folders) { DB.folders = { ...DB.folders, ...d.folders }; if (SYNC.mirror) SYNC.mirror.folders = j(DB.folders && DB.folders[CUR] || []); changed = true; }
+    if (d.uc) { DB.uc = { ...DB.uc, ...d.uc }; if (SYNC.mirror) SYNC.mirror.uc = j(DB.uc && DB.uc[CUR] || {}); changed = true; }
+    SYNC.version = d.version;
+    if (changed) {
+      persistDB(); syncRefresh(newForOpenChat);
+    }
+  } catch (e) {
+    if (e.status === 401) forceSyncLogout('نشست شما پایان یافت؛ دوباره وارد شوید');
+  }
+}
+function persistDB() { try { localStorage.setItem(DB_KEY, j(DB)); } catch (e) { } }
+function syncRefresh(openChatChanged) {
+  renderChatList();
+  renderDrawer();
+  const top = nav.top();
+  if (openChatChanged && top && top.page === 'chat') { renderOpenChat(); renderAttackBar(); }
+  else if (openChatChanged) renderChatList();
+  const me = userById(CUR);
+  if (me && me.wallet) renderDrawerWallet();
+}
+function startSyncPolling() {
+  if (SYNC.pollTimer) clearInterval(SYNC.pollTimer);
+  SYNC.pollTimer = setInterval(() => { if (!document.hidden) pollDelta(); }, 3000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollDelta(); });
+  window.addEventListener('online', pollDelta);
+}
+function forceSyncLogout(msg) {
+  if (SYNC.curNum) { delete SYNC.tokens[SYNC.curNum]; syncSave(); }
+  try { localStorage.removeItem('jc_cur_num'); } catch (e) { }
+  CUR = null; nav.stack = []; authMode = 'login';
+  sessionStorage.removeItem(CUR_KEY); localStorage.removeItem(LAST_KEY);
+  renderAuth();
+  if (msg) toast(msg);
+}
+
+/* ---------- ورود و ثبت‌نام آنلاین ---------- */
+async function syncRegister({ num, pass, name, bio, avatar }) {
+  const d = await api('/api/register', { num, pass, name, bio, avatar, device: (typeof deviceName === 'function' ? deviceName() : 'دستگاه') });
+  syncSetToken(num, d.token);
+  await reloadAll();
+  CUR = d.user.id;
+  DB.sessions = Object.keys(SYNC.tokens).map(id => ({ id, exp: now() + 30 * DAY }));
+  await startApp();
+  startSyncPolling();
+  return d;
+}
+async function syncLogin(num, pass) {
+  const d = await api('/api/login', { num, pass, device: (typeof deviceName === 'function' ? deviceName() : 'دستگاه') });
+  syncSetToken(num, d.token);
+  return d;
+}
+async function syncAfterAuth() {
+  await reloadAll();
+  CUR = SYNC.curNum;
+  DB.sessions = Object.keys(SYNC.tokens).map(id => ({ id, exp: now() + 30 * DAY }));
+  await startApp();
+  startSyncPolling();
+}
+async function syncVerifyPhrase(phrase) {
+  await api('/api/verify-phrase', { phrase });
+}
+async function syncSwitchAccount(id) {
+  if (!syncToken(id)) { toast('برای این حساب دوباره وارد شوید'); return false; }
+  SYNC.curNum = id; try { localStorage.setItem('jc_cur_num', id); } catch (e) { }
+  await reloadAll();
+  CUR = id;
+  await startApp();
+  startSyncPolling();
+  return true;
+}
+async function syncLogout() {
+  try { await api('/api/logout', {}); } catch (e) { }
+  if (SYNC.curNum) { delete SYNC.tokens[SYNC.curNum]; syncSave(); }
+  try { localStorage.removeItem('jc_cur_num'); } catch (e) { }
+}
+
+/* ---------- عمل‌های اختصاصی ---------- */
+async function syncTyped(path, body) {
+  const d = await api(path, body);
+  if (d.user) { const i = DB.users.findIndex(x => x.id === d.user.id); if (i >= 0) DB.users[i] = d.user; }
+  if (d.chat) { const i = DB.chats.findIndex(x => x.id === d.chat.id); if (i >= 0) DB.chats[i] = d.chat; else DB.chats.push(d.chat); }
+  if (d.attacks) DB.attacks = d.attacks;
+  if (d.version) { SYNC.version = d.version; SYNC.mirror = takeSnapshot(); persistDB(); }
+  return d;
+}
+
+/* ---------- جایگزین‌ها ---------- */
+function mutate(fn) { const r = mutateImpl(fn); if (SYNC.on && CUR) { if (SYNC.debug) console.log('MUTATE scheduled'); scheduleSync(); } return r; }
+function addMsg(db, chatId, senderId, text, extra = {}) {
+  const id = window.JC_SYNC ? 't' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6) : 'm' + (++db.seq);
+  const m = Object.assign({ id, chatId, senderId, text, date: now() }, extra);
+  db.messages.push(m);
+  return m;
+}
+function settleAttacks() { if (window.JC_SYNC) return false; return settleAttacksImpl(); }
+async function syncBoot() {
+  if (!SYNC.on || !SYNC.server) return false;
+  let num = null;
+  try { num = localStorage.getItem('jc_cur_num'); } catch (e) { }
+  if (num && syncToken(num)) {
+    SYNC.curNum = num;
+    try {
+      await reloadAll();
+      CUR = num;
+      await startApp();
+      startSyncPolling();
+      return true;
+    } catch (e) {
+      if (e.status === 401) { delete SYNC.tokens[num]; syncSave(); } else { toast('سرور در دسترس نیست؛ دوباره تلاش کنید'); }
+    }
+  }
+  renderAuth();
+  return true;
+}
 
 'use strict';
 /* ================= ناوبری ================= */
@@ -2374,6 +2692,21 @@ function renderAuth() {
     }
     if (!ok) return;
     const btn = form.querySelector('button[type=submit]'); btn.disabled = true;
+    if (window.JC_SYNC && window.JC_SERVER) {
+      try {
+        if (reg) {
+          if (sessionIds().filter(x => !isAdminUser(userById(x))).length >= 2 && !accountLimitWaived()) { setErr('num', 'حداکثر 2 حساب هم‌زمان مجاز است؛ ابتدا از یکی خارج شوید'); btn.disabled = false; return; }
+          await syncRegister({ num, pass, name: form.name.value.trim(), bio: form.bio.value.trim(), avatar: authPhoto });
+          authPhoto = null;
+          toast('به جهان چهارم خوش آمدی 🌍');
+        } else {
+          const d = await syncLogin(num, pass);
+          if (d.needPhrase) { pendingAdmin = num; authMode = 'phrase'; renderAuth(); return; }
+          await syncAfterAuth();
+        }
+      } catch (e2) { setErr('num', e2.message || 'خطا در ارتباط با سرور'); btn.disabled = false; return; }
+      return;
+    }
     const hash = await sha256('pw:' + num + ':' + pass);
     if (reg) {
       const id = mutate(db => {
@@ -2421,6 +2754,7 @@ async function loginAs(id) {
 async function logout() {
   const ok = await confirmDialog('خروج از حساب', 'از این حساب خارج می‌شوید. برای برگشتن دوباره وارد شوید.', 'خروج', true);
   if (!ok) return;
+  if (window.JC_SYNC) { await syncLogout(); CUR = null; nav.stack = []; authMode = 'login'; renderAuth(); return; }
   mutate(db => { const u = db.users.find(x => x.id === CUR); if (u) u.online = false; });
   removeSession(CUR);
   sessionStorage.removeItem(CUR_KEY); localStorage.removeItem(LAST_KEY);
@@ -2431,6 +2765,7 @@ async function logout() {
 }
 function switchAccount(id) {
   if (id === CUR) { closeDrawer(); return; }
+  if (window.JC_SYNC) { closeDrawer(); sessionStorage.removeItem('jc_ghost'); syncSwitchAccount(id); return; }
   sessionStorage.removeItem('jc_ghost');
   mutate(db => { const u = db.users.find(x => x.id === CUR); if (u) u.online = false; const n = db.users.find(x => x.id === id); if (n) { n.online = true; n.lastSeen = Date.now(); } });
   CUR = id; sessionStorage.setItem(CUR_KEY, id); localStorage.setItem(LAST_KEY, id);
@@ -2492,6 +2827,7 @@ function renderShell() {
 function openDrawer() { $('#app').classList.add('drawer-open'); }
 function closeDrawer() { $('#app').classList.remove('drawer-open'); }
 function renderDrawer() {
+  if (!$('#drawer')) return;
   const me = userById(CUR); if (!me) return;
   $('#drawer').innerHTML = `
     <div class="drawer-head" data-act="open-profile">${userAvatar(me, '', `style="${shameGlow(me)}"`)}<div class="ellipsis"><h3>${nameHTML(me)}${isOfficial(me) ? '<span class="badge-inline">رسمی</span>' : ''}${isAdminUser(me) ? '<span class="badge-inline">مدیر</span>' : ''}</h3><p class="ltr" style="text-align:right">ID ${esc(me.id)}</p><p class="wallet-line" id="drawer-wallet">${walletLineHTML(me)}</p></div></div>
@@ -2963,6 +3299,7 @@ function toggleChatSearch(on) {
   inp.oninput = () => { page.dataset.q = inp.value.trim(); renderMsgs(); };
 }
 function doSend(extra) {
+  if (window.JC_DEBUG) console.log('DOSEND', 'val=', ($('#composer-input') || {}).value, 'chat=', ($('.chat-page') || {}).dataset ? $('.chat-page').dataset.chat : null, 'CUR=', CUR);
   const inp = $('#composer-input');
   const text = inp ? inp.value.trim() : '';
   if (!text && !(extra && (extra.photo || extra.poll))) return;
@@ -3129,7 +3466,7 @@ function createNewChat(type) {
   if (!canCreate(type)) { toast('سقف ساخت ' + (type === 'group' ? 'گروه' : 'کانال') + ' پر شده است'); nav.push({ page: 'wallet' }); return; }
   const about = $('#new-about').value.trim();
   const id = mutate(db => {
-    const c = { id: 'c' + (++db.seq), type, title, about, avatar: newChatPhoto, emoji: null, members: [CUR], owner: CUR, admins: [], created: Date.now(), link: makeLinkCode(), emblem: null, titles: {}, perms: {}, mutes: {}, bans: [] };
+    const c = { id: window.JC_SYNC ? 'tc' + rand(10) : 'c' + (++db.seq), type, title, about, avatar: newChatPhoto, emoji: null, members: [CUR], owner: CUR, admins: [], created: Date.now(), link: makeLinkCode(), emblem: null, titles: {}, perms: {}, mutes: {}, bans: [] };
     newChatSel.forEach(uid2 => { const u = db.users.find(x => x.id === uid2); if (u) { c.members.push(uid2); if (uid2 === AI_ID) { c.admins.push(AI_ID); c.perms[AI_ID] = ALL_PERMS(); } if (type === 'group') addService(db, c.id, u.isAI ? '🤖 دستیار هوشمند به گروه اضافه شد و مدیر شد' : `${u.name} به گروه پیوست`); } });
     db.chats.push(c);
     return c.id;
@@ -3230,6 +3567,11 @@ function openPrivacyRule(key) {
 }
 async function deleteAccount() {
   const me = userById(CUR);
+  if (window.JC_SYNC) {
+    if (!await confirmDanger('حذف حساب', `${me.name}، حساب شما و تمام داده‌های آن (پیام‌ها، گروه‌ها و کانال‌های ساخته‌شده، کیف پول) حذف می‌شود.`, 'ادامه', 'این عمل قابل بازگشت نیست و هیچ‌کس نمی‌تواند حساب شما را بازگرداند. آیا واقعاً می‌خواهید حساب را حذف کنید؟')) return;
+    try { await api('/api/delete-account', {}); } catch (e) { toast(e.message); return; }
+    await syncLogout(); CUR = null; nav.stack = []; authMode = 'login'; renderAuth(); toast('حساب شما حذف شد'); return;
+  }
   if (!await confirmDanger('حذف حساب', `${me.name}، حساب شما و تمام داده‌های آن (پیام‌ها، گروه‌ها و کانال‌های ساخته‌شده، کیف پول) حذف می‌شود.`, 'ادامه', 'این عمل قابل بازگشت نیست و هیچ‌کس نمی‌تواند حساب شما را بازگرداند. آیا واقعاً می‌خواهید حساب را حذف کنید؟')) return;
   mutate(db => {
     db.users = db.users.filter(x => x.id !== CUR);
@@ -3274,6 +3616,12 @@ async function changePassword() {
   const p2 = await promptDialog('تکرار رمز', 'رمز جدید را دوباره وارد کنید:', { okLabel: 'ذخیره' });
   if (p2 === null) return;
   if (toEn(p2) !== np) { toast('تکرار رمز مطابقت ندارد'); return; }
+  if (window.JC_SYNC) {
+    try { await api('/api/password', { old: cp, nw: np }); } catch (e) { toast(e.message); return; }
+    toast('رمز عبور تغییر کرد ✓');
+    mutate(db => notifyUser(db, CUR, 'system', '🔐 **رمز عبور شما تغییر کرد.**\nاگر این کار را انجام نداده‌اید، فوراً رمز را تغییر دهید و نشست‌های دیگر را از بخش «دستگاه‌ها» پایان دهید.'));
+    return;
+  }
   const nh = await sha256('pw:' + CUR + ':' + np);
   mutate(db => { db.users.find(x => x.id === CUR).pass = nh; notifyUser(db, CUR, 'system', '🔐 **رمز عبور شما تغییر کرد.**\nزمان: ' + fmtDay(Date.now()) + ' ساعت ' + fmtTime(Date.now()) + '\nاگر این کار را انجام نداده‌اید، فوراً رمز را تغییر دهید و نشست‌های دیگر را از بخش «دستگاه‌ها» پایان دهید.'); });
   toast('رمز عبور تغییر کرد ✓');
@@ -3736,10 +4084,18 @@ window.jcBack = () => {
   const overlay = document.createElement('div'); overlay.id = 'overlay'; document.body.appendChild(overlay);
   const toasts = document.createElement('div'); toasts.id = 'toasts'; toasts.className = 'toasts'; document.body.appendChild(toasts);
   const ns = document.createElement('div'); ns.id = 'notif-stack'; ns.className = 'notif-stack'; document.body.appendChild(ns);
-  if (!window.isSecureContext) { document.body.innerHTML = '<div style="padding:40px;text-align:center;font-family:sans-serif">جهان چهارم برای ذخیره‌سازی امن به مرورگر مدرن نیاز دارد. لطفاً از طریق http یا https باز کنید.</div>'; return; }
+  if (!window.isSecureContext && location.protocol !== 'file:') { document.body.innerHTML = '<div style="padding:40px;text-align:center;font-family:sans-serif">جهان چهارم برای ذخیره‌سازی امن به مرورگر مدرن نیاز دارد. لطفاً از طریق http یا https باز کنید.</div>'; return; }
+  bindGlobal();
+  if (window.JC_SYNC && window.JC_SERVER) {
+    await ensureDB();
+    applyAppearance();
+    await syncBoot();
+    const mq1 = window.matchMedia('(prefers-color-scheme: dark)');
+    mq1.addEventListener && mq1.addEventListener('change', () => { if (CUR && getSettings(userById(CUR)).theme === 'auto') applyAppearance(); });
+    return;
+  }
   await ensureDB();
   dropExpiredSessions();
-  bindGlobal();
   applyAppearance();
   requestPermissions();
   let cur = sessionStorage.getItem(CUR_KEY) || localStorage.getItem(LAST_KEY);
